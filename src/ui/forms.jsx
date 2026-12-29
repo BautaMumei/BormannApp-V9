@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import { CATS, CAT_KEYS, LINES, ZONE_KEYS } from '../core/venue.js';
-import { PAY, SOURCES, describeN, nameOf, plural, sum, today, typeAuto } from '../core/seance.js';
+import { PAY, SOURCES, describeN, nameOf, plural, sum, today, typeAuto, estAnniv } from '../core/seance.js';
 import { parseList } from '../core/parse.js';
 import { encodeDoc } from '../core/stockage.js';
 
@@ -91,6 +91,8 @@ export function ClientForm({ stats, onSubmit }) {
   const [name, setName] = useState('');
   const [tape, setTape] = useState('2');
   const k = Math.min(300, Math.max(0, Math.floor(+tape) || 0));
+  // Côtés pris par les groupes : ce client sera installé en face côté (à partir de 12, il compte comme un groupe)
+  const relais = k < 12 && !estAnniv(name) && stats.cats.cote.relais >= Math.max(1, k);
   return (
     <div>
       <div className="f"><label htmlFor="nb-caisse">Nombre de personnes</label>
@@ -104,8 +106,8 @@ export function ClientForm({ stats, onSubmit }) {
       <p className="hint">Touchez la catégorie : les meilleures places libres sont prises aussitôt. Le client est compté comme arrivé et réglé en caisse.</p>
       <div className="grid4 go">
         {CAT_KEYS.map((c) => (
-          <button key={c} style={{ '--c': CATS[c].color }} disabled={!k || stats.cats[c].free < k} onClick={() => onSubmit({ name: name.trim(), source: 'caisse', here: k, n: { [c]: k } })}>
-            <b>{CATS[c].label}</b><small>{stats.cats[c].free} libres</small>
+          <button key={c} style={{ '--c': CATS[c].color }} disabled={!k || (stats.cats[c].free < k && !(c === 'cote' && relais))} onClick={() => onSubmit({ name: name.trim(), source: 'caisse', here: k, n: { [c]: k } })}>
+            <b>{CATS[c].label}</b><small>{c === 'cote' && relais ? 'installé en face côté' : `${stats.cats[c].free} libres`}</small>
           </button>
         ))}
       </div>

@@ -3,7 +3,7 @@
 // une base partagée ou une application mobile sans réécrire ces règles.
 import { resserrerCote } from './cote.js';
 import { CATS, CAT_KEYS, LINES, LINE_KEYS, RANGS, isGradin } from './venue.js';
-import { centroid, optimizeAll, placePart, sideOf } from './placement.js';
+import { centroid, optimizeAll, placePart, relaisCote, sideOf } from './placement.js';
 
 export const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
 
@@ -86,6 +86,9 @@ export const typeAuto = (source, n, nom) => (source === 'groupe' || n >= 12 || e
 const quiDe = (seats) => (id) => seats[id]?.split(':')[0];
 const takenOf = (doc) => new Set([...Object.keys(doc.seats), ...doc.blocked]);
 
+const typesDe = (doc) => Object.fromEntries(doc.groups.map((g) => [g.id, g.type]));
+const optsDe = (doc) => ({ ...doc.opts, types: typesDe(doc) });
+
 function fill(doc, venue, g) {
   const seats = { ...doc.seats };
   const taken = takenOf(doc);
@@ -94,7 +97,10 @@ function fill(doc, venue, g) {
     const own = seatsOf({ seats }, venue, g.id, c);
     const need = g.n[c] - own.length;
     if (need <= 0) continue;
-    const r = placePart(venue, c, need, taken, { type: g.type, source: g.source, side: sideOf(seatsOf({ seats }, venue, g.id)), avoidRows: doc.opts.avoidRows, target: own.length ? centroid(own) : null, qui: quiDe(seats) });
+    const ctx = { type: g.type, source: g.source, side: sideOf(seatsOf({ seats }, venue, g.id)), avoidRows: doc.opts.avoidRows, target: own.length ? centroid(own) : null, qui: quiDe(seats), types: typesDe(doc) };
+    // Des clients de côté déjà installés en face côté : les nouveaux restent avec eux
+    const suite = g.type === 'client' && LINES[c].cat === 'cote' && own.length && own.every((s) => s.cat === 'face') ? placePart(venue, 'FC', need, taken, ctx) : null;
+    const r = suite && !suite.missing ? suite : placePart(venue, c, need, taken, ctx);
     for (const s of r.seats) { seats[s.id] = `${g.id}:${c}`; taken.add(s.id); }
   }
   return { ...doc, seats };
@@ -113,7 +119,7 @@ export function addReservations(doc, venue, list, { place = true } = {}) {
   });
   let d = { ...doc, groups: [...doc.groups, ...groups] };
   if (place) {
-    if (groups.length > 1 && !doc.groups.length) d = { ...d, seats: resserrerCote(venue, groups, optimizeAll(venue, groups, {}, d.blocked, d.opts), d.blocked, d.opts) };
+    if (groups.length > 1 && !doc.groups.length) d = { ...d, seats: resserrerCote(venue, groups, optimizeAll(venue, groups, {}, d.blocked, optsDe(d)), d.blocked, optsDe(d)) };
     else {
       for (const g of [...groups].sort((a, b) => sum(b.n) - sum(a.n))) d = fill(d, venue, g);
       d = serrerCote(d, venue, groups);
@@ -126,7 +132,7 @@ export function addReservations(doc, venue, list, { place = true } = {}) {
 // Ceux qui sont arrivés ou déplacés à la main ne bougent pas, et plus personne ne bouge une fois l'accueil ouvert.
 function serrerCote(doc, venue, neufs) {
   if (doc.etat !== 'preparation' || !neufs.some((g) => seatsOf(doc, venue, g.id).some((s) => s.cat === 'cote'))) return doc;
-  const seats = resserrerCote(venue, doc.groups.filter((g) => !isFixed(g)), doc.seats, doc.blocked, doc.opts);
+  const seats = resserrerCote(venue, doc.groups.filter((g) => !isFixed(g)), doc.seats, doc.blocked, optsDe(doc));
   return seats === doc.seats ? doc : { ...doc, seats };
 }
 
@@ -165,7 +171,7 @@ export function optimize(doc, venue) {
   const free = doc.groups.filter((g) => !isFixed(g));
   const ids = new Set(free.map((g) => g.id));
   const fixed = without(doc.seats, (v) => ids.has(v.split(':')[0]));
-  return { doc: free.length ? { ...doc, seats: resserrerCote(venue, free, { ...fixed, ...optimizeAll(venue, free, fixed, doc.blocked, doc.opts) }, doc.blocked, doc.opts) } : doc, moved: free.length, kept: doc.groups.length - free.length };
+  return { doc: free.length ? { ...doc, seats: resserrerCote(venue, free, { ...fixed, ...optimizeAll(venue, free, fixed, doc.blocked, optsDe(doc)) }, doc.blocked, optsDe(doc)) } : doc, moved: free.length, kept: doc.groups.length - free.length };
 }
 export function placeElsewhere(doc, venue, g, line, cat, k) {
   const free = venue.ring[cat].flatMap((s) => s.seats).filter((s) => !takenOf(doc).has(s.id)).length;
@@ -252,6 +258,8 @@ export function stats(doc, venue) {
     s.reserved += n; s.here += g.here; s.expected += expected(g); s.absent += g.absent;
     for (const c of linesOf(g)) cats[LINES[c].cat].reserved += g.n[c];
   }
+  // Clients de côté que l'on installerait en face côté, les côtés étant pris par les groupes
+  cats.cote.relais = relaisCote(venue, takenOf(doc), { avoidRows: doc.opts.avoidRows, qui: quiDe(doc.seats), types: typesDe(doc) });
   const cap = add('cap'), free = add('free');
   return { ...t, cats, sources, cap, free, back: add('back'), assigned: Object.keys(doc.seats).length, blocked: doc.blocked.length, rate: cap ? Math.round((100 * (cap - free)) / cap) : 0 };
 }

@@ -77,7 +77,7 @@ export function serrer(venue, items, taken) {
 // Reprend un plan déjà fait : si un groupe de côté est en morceaux, on resserre les groupes de côté.
 // groups : ceux qu'on a le droit de déplacer.
 export function resserrerCote(venue, groups, seats, blocked, opts = {}) {
-  const par = {};
+  const par = {}, types = { ...opts.types, ...Object.fromEntries(groups.map((g) => [g.id, g.type])) };
   for (const id in seats) (par[seats[id]] ||= []).push(venue.byId[id]);
   const lignes = groups.flatMap((g) => Object.keys(g.n).filter((l) => g.n[l] > 0).map((line) => ({ g, line, cle: `${g.id}:${line}`, n: par[`${g.id}:${line}`]?.length || 0 }))).filter((x) => x.n);
   const items = lignes.filter((x) => x.g.type !== 'client' && LINES[x.line].cat === 'cote' && !x.line.startsWith('GCC') && !par[x.cle].some((s) => s.sector.id.startsWith('arriere')))
@@ -96,7 +96,7 @@ export function resserrerCote(venue, groups, seats, blocked, opts = {}) {
     for (const x of items) for (const s of pl[x.cle]) { taken.add(s.id); garde[s.id] = x.cle; }
     let perdu = false;
     for (const x of [...autres].sort((a, b) => (a.g.type === 'client') - (b.g.type === 'client') || b.n - a.n)) {
-      const q = placePart(venue, x.line, x.n, taken, { type: x.g.type, avoidRows: opts.avoidRows, qui: (id) => garde[id]?.split(':')[0] });
+      const q = placePart(venue, x.line, x.n, taken, { type: x.g.type, avoidRows: opts.avoidRows, types, qui: (id) => garde[id]?.split(':')[0] });
       if (q.missing) { perdu = true; break; }
       pl[x.cle] = q.seats;
       for (const s of q.seats) { taken.add(s.id); garde[s.id] = x.cle; }

@@ -279,3 +279,43 @@ test('côté : un ajout resserre les groupes déjà placés, sauf ceux qui sont 
   for (const n of [89, 33]) e = S.addReservations(e, V, [{ name: `g${n}`, source: 'groupe', n: { cote: n } }]).doc;
   assert.deepEqual(S.seatsOf(e, V, e.groups[0].id).map((s) => s.id).sort(), avant);
 });
+
+test('côtés pris par les groupes : les clients de côté vont en face côté, d’un seul tenant', () => {
+  const debut = (tailles) => S.addReservations(S.newSeance({ blocked: CONDAMNEES }), V, tailles.map((n, i) => ({ name: `g${i}`, source: 'groupe', n: { cote: n } }))).doc;
+  const client = (d, n, line = 'cote', source = 'caisse') => { const r = S.addReservations(d, V, [{ name: 'c', source, n: { [line]: n } }]); return { d: r.doc, s: S.seatsOf(r.doc, V, r.groups[0].id) }; };
+  // Peu de groupes : rien ne change
+  assert.ok(client(debut([60]), 4).s.every((s) => s.cat === 'cote'));
+  // Le cas du 29 décembre : 60 et 73 de côté, 45 places restantes
+  let d = debut([60, 73]);
+  assert.ok(S.stats(d, V).cats.cote.relais > 0);
+  for (const [n, src] of [[4, 'caisse'], [2, 'fnac'], [5, 'site'], [11, 'caisse']]) {
+    const r = client(d, n, 'cote', src); d = r.d;
+    assert.ok(r.s.length === n && r.s.every((s) => s.sector.id.startsWith('face_cote') && s.row > 1), S.whereText(r.s, V));
+    assert.equal(morceaux(r.s).length, 1);
+  }
+  // Un groupe, ou une section demandée par son code, reste de côté
+  assert.ok(client(d, 3, 'GCG').s.concat(client(d, 3, 'GCD').s).every((s) => s.cat === 'cote'));
+  assert.ok(client(d, 14, 'cote', 'groupe').s.every((s) => s.cat === 'cote'));
+  // Réoptimiser garde la règle, même si les groupes sont déjà arrivés
+  let e = d;
+  for (const g of d.groups.slice(0, 2)) e = S.setHere(e, e.groups.find((x) => x.id === g.id), 5);
+  for (const x of [d, e]) {
+    const o = S.optimize(x, V).doc;
+    for (const g of o.groups.slice(2)) assert.ok(S.seatsOf(o, V, g.id).every((s) => s.sector.id.startsWith('face_cote')), S.whereText(S.seatsOf(o, V, g.id), V));
+  }
+});
+
+test('face presque pleine : les clients de côté restent de côté, et 50 places de face sont gardées', () => {
+  let d = S.addReservations(S.newSeance({ blocked: CONDAMNEES }), V, [{ name: 'a', source: 'groupe', n: { cote: 60 } }, { name: 'b', source: 'groupe', n: { cote: 60 } }]).doc;
+  const libres = () => V.seats.filter((s) => s.cat === 'face' && s.row > 1 && !d.seats[s.id] && !d.blocked.includes(s.id)).length;
+  let enFace = 0, deCote = 0;
+  d = S.addReservations(d, V, [{ name: 'f', source: 'groupe', n: { F: 100 } }]).doc;
+  for (let i = 0; i < 28; i++) {
+    const r = S.addReservations(d, V, [{ name: `c${i}`, source: 'caisse', n: { cote: 4 } }]);
+    d = r.doc; r.lost && assert.equal(S.stats(d, V).cats.cote.free < 4, true);
+    const s = S.seatsOf(d, V, r.groups[0].id);
+    if (s.length && s[0].cat === 'face') enFace++; else if (s.length) deCote++;
+  }
+  assert.ok(enFace > 0 && deCote > 0 && libres() >= 50, `${enFace} ${deCote} ${libres()}`);
+  assert.equal(S.stats(d, V).cats.cote.relais < 4, true);
+});

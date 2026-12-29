@@ -9,6 +9,8 @@
 // - Balcons, groupes et anniversaires : à partir du 6 vers l'arrière, sur des balcons qui se suivent ;
 //   puis ceux de face, et les 4 et 5 en tout dernier.
 // - Groupe trop nombreux pour un gradin de côté : il continue dans le face côté voisin, par le haut.
+// - Côtés surtout pris par des groupes : les clients de côté vont en face côté, tant qu'il reste assez
+//   de places de face à vendre (voir relaisCote).
 // Gradins, clients : 1er rang en dernier recours. Groupes : une seule section si possible, quitte à
 // prendre le 1er rang, et des rangs entiers pour laisser les autres à un autre groupe.
 import { LINES, LINE_KEYS, isGradin } from './venue.js';
@@ -352,6 +354,38 @@ function coteVersFace(venue, ring, n, taken, ctx) {
   return best;
 }
 
+// Quand les groupes occupent au moins la moitié des deux grands côtés, les réservations classiques de côté
+// s'installent dans le face côté. On garde toujours RESERVE_FACE places de face libres, hors rangs à éviter :
+// en dessous, elles retournent dans ce qui reste de côté.
+export const SEUIL_COTE = 0.5;
+export const RESERVE_FACE = 50;
+const RELAIS = ['cote', 'GC'];
+// Nombre de clients de côté que le face côté peut encore recevoir ; 0 si la règle ne s'applique pas.
+// ctx.qui : place -> réservation ; ctx.types : réservation -> 'groupe' ou 'client'
+export function relaisCote(venue, taken, ctx) {
+  if (!ctx.types || !ctx.qui) return 0;
+  let ouvertes = 0, groupes = 0;
+  for (const s of venue.ring.cote) {
+    if (!s.id.startsWith('cote')) continue;
+    for (const q of s.seats) {
+      const g = ctx.qui(q.id);
+      if (g || !taken.has(q.id)) ouvertes++;
+      if (g && ctx.types[g] === 'groupe') groupes++;
+    }
+  }
+  if (!ouvertes || groupes < ouvertes * SEUIL_COTE) return 0;
+  const libres = venue.ring.face.flatMap((s) => s.seats).filter((q) => q.row > (ctx.avoidRows ?? 1) && !taken.has(q.id));
+  return Math.max(0, Math.min(libres.filter((q) => LINES.FC.in.includes(q.sector.id)).length, libres.length - RESERVE_FACE));
+}
+// Une réservation d'un seul tenant : même section, rangs qui se suivent, sans trou dans un rang
+function dUnTenant(seats) {
+  if (new Set(seats.map((s) => s.sector)).size > 1) return false;
+  const rangs = {};
+  for (const s of seats) (rangs[s.row] ||= []).push(s.no);
+  const r = Object.keys(rangs).map(Number);
+  return Math.max(...r) - Math.min(...r) + 1 === r.length && Object.values(rangs).every((l) => Math.max(...l) - Math.min(...l) + 1 === l.length);
+}
+
 // Place n personnes dans une catégorie. taken : Set d'identifiants indisponibles.
 // key : une catégorie ou un code de section (voir LINES).
 // Renvoie { seats, cost, missing }.
@@ -365,6 +399,13 @@ export function placePart(venue, key, n, taken, ctx0 = {}) {
   if (line.in) {
     ring = ring.filter((s) => line.in.includes(s.id));
     if (line.orCat && ring.flatMap((s) => s.seats).filter((s) => !taken.has(s.id)).length < n) ring = venue.ring[cat];
+  }
+  if (RELAIS.includes(key) && ctx.type === 'client' && !ctx.must && !ctx.target && relaisCote(venue, taken, ctx) >= n) {
+    const fc = placePart(venue, 'FC', n, taken, ctx0);
+    if (dUnTenant(fc.seats)) return fc;
+    // Plus que des places éparpillées en face côté : le côté passe devant s'il fait mieux
+    const gc = placePart(venue, key, n, taken, { ...ctx0, types: null });
+    return gc.missing || !dUnTenant(gc.seats) ? fc : gc;
   }
   if (cat === 'balcon' && !ctx.must && !ctx.target) {
     const b = n <= 8 ? dansUnBalcon(ring, n, taken, ctx) : balconsEnSuite(ring, n, taken, ctx);
@@ -417,7 +458,9 @@ export const centroid = (seats) => ({ x: mean(seats.map((s) => s.x)), y: mean(se
 export function optimizeAll(venue, groups, fixed, blocked, opts = {}, budgetMs = 700) {
   const base = groups.flatMap((g) => LINE_KEYS.filter((c) => g.n[c] > 0).map((c) => ({ g, c, n: g.n[c] })));
   // Les sections imposées passent d'abord, les clients en dernier
-  const rank = (p) => (p.g.type === 'client' ? 2 : 0) + (LINES[p.c].in ? 0 : 1);
+  // Les clients de côté passent après ceux de face : ils peuvent aller en face côté, une fois ceux-ci servis
+  const types = { ...opts.types, ...Object.fromEntries(groups.map((g) => [g.id, g.type])) };
+  const rank = (p) => (p.g.type === 'client' ? 2 : 0) + (LINES[p.c].in ? 0 : 1) + (p.g.type === 'client' && RELAIS.includes(p.c) ? 2 : 0);
   base.sort((p, q) => rank(p) - rank(q) || q.n - p.n);
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -432,7 +475,7 @@ export function optimizeAll(venue, groups, fixed, blocked, opts = {}, budgetMs =
     let cost = 0;
     for (const { g, c, n } of order) {
       const r = placePart(venue, c, n, taken, {
-        type: g.type, source: g.source, side: sides[g.id], avoidRows: opts.avoidRows, qui: (id) => (out[id] || fixed[id])?.split(':')[0],
+        type: g.type, source: g.source, side: sides[g.id], avoidRows: opts.avoidRows, types, qui: (id) => (out[id] || fixed[id])?.split(':')[0],
         // Essai : ce groupe descend au 1er rang si cela évite d'en couper un autre dans la section
         lowOk: it > 0 && rnd() < 0.3,
       });
